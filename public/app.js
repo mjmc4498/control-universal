@@ -493,7 +493,7 @@ async function sendRemoteCommand(command) {
 }
 
 async function runDiscovery(targetIp = '') {
-  el.discoveredList.innerHTML = '<p class="hint-text">Escaneando red local (SSDP, mDNS y puertos Smart TV)...</p>';
+  el.discoveredList.innerHTML = '<p class="hint-text">Escaneando red local (SSDP, mDNS, puertos Smart TV, ARP, Hubs IR y dispositivos cercanos)...</p>';
   try {
     const res = await api('/api/discover', {
       method: 'POST',
@@ -507,39 +507,137 @@ async function runDiscovery(targetIp = '') {
       return;
     }
 
-    if (!res.discovered.length) {
-      el.discoveredList.innerHTML = '<p class="hint-text">No se detectaron TVs por multicast automático. Si conoces la IP de tu TV escríbela arriba o agrégalo manualmente (Wi-Fi, IR o HDMI-CEC).</p>';
+    const tvs = res.discovered || [];
+    const hubs = res.irHubs || [];
+    const lanDevices = res.networkDevices || [];
+    const btDevices = res.nearbyBluetooth || [];
+
+    if (tvs.length > 0) {
+      state.discovered = tvs;
+      renderDevices();
+    }
+
+    if (!tvs.length && !hubs.length && !lanDevices.length && !btDevices.length) {
+      el.discoveredList.innerHTML = '<p class="hint-text">No se detectaron dispositivos en la red ni cercanos. Si conoces la IP de tu TV escríbela arriba o agrégalo manualmente.</p>';
       return;
     }
 
     el.discoveredList.innerHTML = '';
-    for (const item of res.discovered) {
-      const card = document.createElement('div');
-      card.className = 'discovered-card';
-      card.innerHTML = `
-        <div>
-          <strong>${item.name}</strong>
-          <div class="device-meta">${item.brand} · ${item.protocol} · ${item.host}:${item.port || 'auto'} (${item.source})</div>
-        </div>
-      `;
-      const addBtn = document.createElement('button');
-      addBtn.type = 'button';
-      addBtn.className = 'btn btn-primary btn-sm';
-      addBtn.textContent = 'Agregar';
-      addBtn.addEventListener('click', async () => {
-        const saved = await api('/api/devices', {
-          method: 'POST',
-          body: JSON.stringify(item)
+
+    if (tvs.length) {
+      const title = document.createElement('h3');
+      title.className = 'discovered-group-title';
+      title.textContent = `Televisores y Reproductores (${tvs.length})`;
+      el.discoveredList.appendChild(title);
+
+      for (const item of tvs) {
+        const card = document.createElement('div');
+        card.className = 'discovered-card';
+        card.innerHTML = `
+          <div>
+            <strong>${item.name}</strong>
+            <div class="device-meta">${item.brand} · ${item.protocol} · ${item.host}:${item.port || 'auto'}${item.mac ? ` · MAC ${item.mac}` : ''} (${item.source})</div>
+          </div>
+        `;
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'btn btn-primary btn-sm';
+        addBtn.textContent = 'Agregar';
+        addBtn.addEventListener('click', async () => {
+          const saved = await api('/api/devices', {
+            method: 'POST',
+            body: JSON.stringify(item)
+          });
+          await refreshDevices();
+          state.activeDeviceId = saved.device.id;
+          await api(`/api/devices/${encodeURIComponent(saved.device.id)}/activate`, { method: 'POST' });
+          renderDevices();
+          el.addTvDialog.close();
+          showToast(`Televisor "${saved.device.name}" agregado.`);
         });
-        await refreshDevices();
-        state.activeDeviceId = saved.device.id;
-        await api(`/api/devices/${encodeURIComponent(saved.device.id)}/activate`, { method: 'POST' });
-        renderDevices();
-        el.addTvDialog.close();
-        showToast(`Televisor "${saved.device.name}" agregado.`);
-      });
-      card.appendChild(addBtn);
-      el.discoveredList.appendChild(card);
+        card.appendChild(addBtn);
+        el.discoveredList.appendChild(card);
+      }
+    }
+
+    if (hubs.length) {
+      const title = document.createElement('h3');
+      title.className = 'discovered-group-title';
+      title.textContent = `Emisores Infrarrojos en Red (${hubs.length})`;
+      el.discoveredList.appendChild(title);
+
+      for (const hub of hubs) {
+        const card = document.createElement('div');
+        card.className = 'discovered-card';
+        card.innerHTML = `
+          <div>
+            <strong>${hub.name}</strong>
+            <div class="device-meta">${hub.driver} · ${hub.host}:${hub.port} (${hub.source})</div>
+          </div>
+        `;
+        const addHubBtn = document.createElement('button');
+        addHubBtn.type = 'button';
+        addHubBtn.className = 'btn btn-secondary btn-sm';
+        addHubBtn.textContent = 'Agregar Hub IR';
+        addHubBtn.addEventListener('click', async () => {
+          const saved = await api('/api/ir-hubs', { method: 'POST', body: JSON.stringify(hub) });
+          state.irHubs = saved.irHubs;
+          renderIrHubs();
+          showToast(`Emisor IR "${hub.name}" guardado.`);
+        });
+        card.appendChild(addHubBtn);
+        el.discoveredList.appendChild(card);
+      }
+    }
+
+    if (lanDevices.length) {
+      const title = document.createElement('h3');
+      title.className = 'discovered-group-title';
+      title.textContent = `Dispositivos en la Red Wi-Fi (${lanDevices.length})`;
+      el.discoveredList.appendChild(title);
+
+      for (const dev of lanDevices) {
+        const card = document.createElement('div');
+        card.className = 'discovered-card';
+        card.innerHTML = `
+          <div>
+            <strong>${dev.name}</strong>
+            <div class="device-meta">${dev.host} · MAC ${dev.mac}${dev.isTv ? ' · TV detectada' : ''}</div>
+          </div>
+        `;
+        const probeBtn = document.createElement('button');
+        probeBtn.type = 'button';
+        probeBtn.className = 'btn btn-ghost btn-sm';
+        probeBtn.textContent = 'Probar / Usar IP';
+        probeBtn.addEventListener('click', () => {
+          el.hostInput.value = dev.host;
+          const macInput = el.addTvForm.querySelector('[name="mac"]');
+          if (macInput) macInput.value = dev.mac;
+          el.probeIpInput.value = dev.host;
+          runDiscovery(dev.host);
+        });
+        card.appendChild(probeBtn);
+        el.discoveredList.appendChild(card);
+      }
+    }
+
+    if (btDevices.length) {
+      const title = document.createElement('h3');
+      title.className = 'discovered-group-title';
+      title.textContent = `Dispositivos Cercanos Bluetooth (${btDevices.length})`;
+      el.discoveredList.appendChild(title);
+
+      for (const bt of btDevices.slice(0, 12)) {
+        const card = document.createElement('div');
+        card.className = 'discovered-card';
+        card.innerHTML = `
+          <div>
+            <strong>${bt.name}</strong>
+            <div class="device-meta">${bt.type} · ${bt.address} · ${bt.connected ? 'Conectado cercano' : 'Detectado / Emparejado'}</div>
+          </div>
+        `;
+        el.discoveredList.appendChild(card);
+      }
     }
   } catch (err) {
     el.discoveredList.innerHTML = `<p class="hint-text">Error en escaneo: ${err.message}</p>`;
@@ -725,6 +823,29 @@ async function bootstrap() {
   });
   document.getElementById('modalScanBtn').addEventListener('click', () => {
     runDiscovery(el.probeIpInput.value.trim());
+  });
+  document.getElementById('bluetoothScanBtn').addEventListener('click', async () => {
+    if (!navigator.bluetooth?.requestDevice) {
+      showToast('Tu navegador no soporta Web Bluetooth directo; revisa la lista de Dispositivos Cercanos tras pulsar Buscar.', 'error');
+      return;
+    }
+    try {
+      const bt = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
+      const card = document.createElement('div');
+      card.className = 'discovered-card';
+      card.innerHTML = `
+        <div>
+          <strong>${bt.name || 'Dispositivo BLE cercano'}</strong>
+          <div class="device-meta">Web Bluetooth · ID ${bt.id}</div>
+        </div>
+      `;
+      el.discoveredList.prepend(card);
+      showToast(`Dispositivo Bluetooth detectado: ${bt.name || bt.id}`);
+    } catch (err) {
+      if (err.name !== 'NotFoundError') {
+        showToast(`Bluetooth: ${err.message}`, 'error');
+      }
+    }
   });
 
   el.addTvForm.addEventListener('submit', async (e) => {

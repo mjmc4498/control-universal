@@ -298,6 +298,9 @@ export async function createAppServer({ storePath } = {}) {
         if (process.env.VERCEL) {
           return sendJson(res, 200, {
             discovered: [],
+            irHubs: [],
+            networkDevices: [],
+            nearbyBluetooth: [],
             localInterfaces: [],
             serverlessNotice: 'En modo nube (Vercel), el escaneo multicast de tu Wi-Fi requiere conectar un Puente Local (npm start) o ingresar la IP pública/túnel de tu puente.'
           });

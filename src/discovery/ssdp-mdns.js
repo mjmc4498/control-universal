@@ -1,7 +1,11 @@
 import dgram from 'node:dgram';
 import net from 'node:net';
 import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { localRequest } from '../core/http-client.js';
+
+const execFileAsync = promisify(execFile);
 
 const SSDP_ADDR = '239.255.255.250';
 const SSDP_PORT = 1900;
@@ -43,6 +47,12 @@ const SUBNET_SWEEP_PORTS = [
   { port: 55000, protocol: 'panasonic-viera', brand: 'Panasonic' }
 ];
 
+function normalizeMac(mac) {
+  if (!mac) return '';
+  const parts = mac.trim().split(':').map((p) => p.padStart(2, '0').toUpperCase());
+  return parts.length === 6 ? parts.join(':') : mac.toUpperCase();
+}
+
 function parseSsdpHeaders(raw) {
   const lines = raw.split(/\r?\n/);
   const headers = {};
@@ -75,7 +85,7 @@ function extractXmlTag(xml, tag) {
 
 function isRouterOrNonTvDevice({ location = '', st = '', deviceType = '', friendlyName = '' }) {
   const hay = `${location} ${st} ${deviceType} ${friendlyName}`.toLowerCase();
-  if (
+  return (
     hay.includes('upnpap.xml') ||
     hay.includes('internetgatewaydevice') ||
     hay.includes('wandevice') ||
@@ -83,10 +93,7 @@ function isRouterOrNonTvDevice({ location = '', st = '', deviceType = '', friend
     hay.includes('wfadevice') ||
     hay.includes('router') ||
     hay.includes('printer')
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 async function fetchUpnpMetadata(location) {
@@ -167,6 +174,138 @@ export async function probeHostPorts(host) {
 }
 
 /**
+ * Reads active IPv4 neighbors from the local ARP cache (IP + MAC + hostname).
+ */
+export async function discoverArpNeighbors(selfIps = new Set()) {
+  try {
+    let stdout = '';
+    try {
+      ({ stdout } = await execFileAsync('arp', ['-an'], { timeout: 2500 }));
+    } catch {
+      ({ stdout } = await execFileAsync('/usr/sbin/arp', ['-an'], { timeout: 2500 }));
+    }
+    const neighbors = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      const m = line.match(/^([^\s]+)\s+\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+([0-9a-fA-F:]+)\s+/);
+      if (!m) continue;
+      const hostname = m[1] === '?' ? '' : m[1];
+      const host = m[2];
+      const mac = normalizeMac(m[3]);
+      if (selfIps.has(host)) continue;
+      if (host.startsWith('224.') || host.startsWith('239.') || host.endsWith('.255') || mac === 'FF:FF:FF:FF:FF:FF') {
+        continue;
+      }
+      neighbors.push({
+        host,
+        mac,
+        hostname,
+        name: hostname || `Dispositivo (${host})`,
+        source: 'arp-lan'
+      });
+    }
+    return neighbors;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Discovers Broadlink RM IR hubs on the local network via UDP broadcast (port 80).
+ */
+export async function discoverBroadlinkIrHubs({ timeoutMs = 1100 } = {}) {
+  const packet = Buffer.alloc(0x30, 0);
+  const now = new Date();
+  const tzOffset = Math.trunc(-now.getTimezoneOffset() / 60);
+  packet.writeInt32LE(tzOffset, 0x08);
+  packet.writeUInt16LE(now.getFullYear(), 0x0c);
+  packet[0x0e] = now.getMinutes();
+  packet[0x0f] = now.getHours();
+  packet[0x10] = now.getFullYear() % 100;
+  packet[0x11] = now.getDay() || 7;
+  packet[0x12] = now.getDate();
+  packet[0x13] = now.getMonth() + 1;
+  packet[0x26] = 6; // discovery command
+
+  let checksum = 0xbeaf;
+  for (let i = 0; i < packet.length; i += 1) {
+    checksum = (checksum + packet[i]) & 0xffff;
+  }
+  packet.writeUInt16LE(checksum, 0x20);
+
+  const hubs = [];
+  await new Promise((resolve) => {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const timer = setTimeout(() => {
+      try { socket.close(); } catch { /* ignore */ }
+      resolve();
+    }, timeoutMs);
+
+    socket.on('error', () => {
+      clearTimeout(timer);
+      try { socket.close(); } catch { /* ignore */ }
+      resolve();
+    });
+
+    socket.on('message', (_msg, rinfo) => {
+      if (!hubs.some((h) => h.host === rinfo.address)) {
+        hubs.push({
+          host: rinfo.address,
+          port: 80,
+          driver: 'broadlink',
+          name: `Broadlink IR Hub (${rinfo.address})`,
+          source: 'broadlink-udp'
+        });
+      }
+    });
+
+    socket.bind(0, () => {
+      try {
+        socket.setBroadcast(true);
+        socket.send(packet, 0, packet.length, 80, '255.255.255.255');
+      } catch {
+        // ignore
+      }
+    });
+  });
+
+  return hubs;
+}
+
+/**
+ * Lists nearby / known Bluetooth devices on macOS without blocking.
+ */
+export async function discoverBluetoothNearby() {
+  if (process.platform !== 'darwin') return [];
+  try {
+    const { stdout } = await execFileAsync('system_profiler', ['SPBluetoothDataType', '-json'], { timeout: 3500 });
+    const parsed = JSON.parse(stdout);
+    const root = parsed?.SPBluetoothDataType?.[0];
+    if (!root) return [];
+
+    const items = [];
+    const collect = (arr, connected) => {
+      if (!Array.isArray(arr)) return;
+      for (const entry of arr) {
+        for (const [name, info] of Object.entries(entry || {})) {
+          items.push({
+            name,
+            address: info?.device_address || '',
+            type: info?.device_minorType || 'Bluetooth',
+            connected
+          });
+        }
+      }
+    };
+
+    collect(root.device_connected, true);
+    collect(root.device_not_connected, false);
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Runs active SSDP M-SEARCH across the local LAN to discover Smart TVs.
  */
 export async function discoverSsdp({ timeoutMs = 2200 } = {}) {
@@ -184,21 +323,13 @@ export async function discoverSsdp({ timeoutMs = 2200 } = {}) {
   await new Promise((resolve) => {
     const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     const timer = setTimeout(() => {
-      try {
-        socket.close();
-      } catch {
-        // ignore
-      }
+      try { socket.close(); } catch { /* ignore */ }
       resolve();
     }, timeoutMs);
 
     socket.on('error', () => {
       clearTimeout(timer);
-      try {
-        socket.close();
-      } catch {
-        // ignore
-      }
+      try { socket.close(); } catch { /* ignore */ }
       resolve();
     });
 
@@ -218,11 +349,7 @@ export async function discoverSsdp({ timeoutMs = 2200 } = {}) {
     });
 
     socket.bind(0, () => {
-      try {
-        socket.setMulticastTTL(2);
-      } catch {
-        // ignore
-      }
+      try { socket.setMulticastTTL(2); } catch { /* ignore */ }
       for (const st of searchTargets) {
         const packet = Buffer.from([
           'M-SEARCH * HTTP/1.1',
@@ -260,13 +387,9 @@ export async function discoverSsdp({ timeoutMs = 2200 } = {}) {
       port: xmlPort
     });
 
-    // Skip generic DLNA entries that didn't expose any UPnP XML metadata and don't match a TV service
     const isTvService = inferred.protocol !== 'dlna-upnp' || Boolean(meta.friendlyName) || /mediarenderer|dial/i.test(`${item.st} ${meta.deviceType || ''}`);
-    if (!isTvService) {
-      continue;
-    }
+    if (!isTvService) continue;
 
-    // Use the real protocol control port (e.g. 3000 for LG webOS, 8002 for Samsung), not the UPnP XML port (e.g. 1507)
     const controlPort = CONTROL_PORT_BY_PROTOCOL[inferred.protocol] || xmlPort;
 
     enriched.push({
@@ -296,48 +419,66 @@ function buildMdnsPtrQuery(serviceName) {
 }
 
 /**
- * Sends mDNS PTR queries for Android TV Remote and Google Cast TVs.
+ * Sends mDNS PTR queries for Android TV, Google Cast, AirPlay, Fire TV, and ESPHome IR hubs.
  */
 export async function discoverMdns({ timeoutMs = 1600 } = {}) {
   const services = [
     '_androidtvremote2._tcp.local',
-    '_googlecast._tcp.local'
+    '_googlecast._tcp.local',
+    '_airplay._tcp.local',
+    '_amzn-wplay._tcp.local',
+    '_esphomelib._tcp.local'
   ];
-  const hosts = new Map();
+  const tvHosts = new Map();
+  const irHubs = [];
 
   await new Promise((resolve) => {
     const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     const timer = setTimeout(() => {
-      try {
-        socket.close();
-      } catch {
-        // ignore
-      }
+      try { socket.close(); } catch { /* ignore */ }
       resolve();
     }, timeoutMs);
 
     socket.on('error', () => {
       clearTimeout(timer);
-      try {
-        socket.close();
-      } catch {
-        // ignore
-      }
+      try { socket.close(); } catch { /* ignore */ }
       resolve();
     });
 
     socket.on('message', (msg, rinfo) => {
       const ascii = msg.toString('latin1').replace(/[^\x20-\x7E]/g, ' ');
-      if (ascii.includes('androidtvremote2') || ascii.includes('googlecast')) {
-        hosts.set(rinfo.address, {
+      if (ascii.includes('esphomelib')) {
+        if (!irHubs.some((h) => h.host === rinfo.address)) {
+          irHubs.push({
+            host: rinfo.address,
+            port: 80,
+            driver: 'esphome-http',
+            name: `ESPHome Hub (${rinfo.address})`,
+            source: 'mdns'
+          });
+        }
+      } else if (ascii.includes('androidtvremote2') || ascii.includes('googlecast') || ascii.includes('amzn-wplay')) {
+        tvHosts.set(rinfo.address, {
           host: rinfo.address,
           port: 6466,
           protocol: 'android-tv',
-          brand: 'Android TV / Google TV',
-          model: 'Google Cast / Android TV',
-          name: `Android TV (${rinfo.address})`,
+          brand: ascii.includes('amzn-wplay') ? 'Amazon Fire TV' : 'Android TV / Google TV',
+          model: 'Smart TV / Streaming',
+          name: `${ascii.includes('amzn-wplay') ? 'Fire TV' : 'Android TV'} (${rinfo.address})`,
           source: 'mdns'
         });
+      } else if (ascii.includes('airplay')) {
+        if (!tvHosts.has(rinfo.address)) {
+          tvHosts.set(rinfo.address, {
+            host: rinfo.address,
+            port: 7000,
+            protocol: 'dlna-upnp',
+            brand: 'AirPlay / Apple TV',
+            model: 'AirPlay Compatible',
+            name: `AirPlay (${rinfo.address})`,
+            source: 'mdns'
+          });
+        }
       }
     });
 
@@ -349,7 +490,7 @@ export async function discoverMdns({ timeoutMs = 1600 } = {}) {
     });
   });
 
-  return [...hosts.values()];
+  return { tvHosts: [...tvHosts.values()], irHubs };
 }
 
 /**
@@ -410,31 +551,54 @@ export function getLocalLanAddresses() {
 }
 
 /**
- * Full LAN discovery combining SSDP, mDNS, optional IP probing, and fast subnet TV-port sweep.
+ * Full discovery across the local Wi-Fi network and nearby devices:
+ * SSDP + mDNS + Target IP probe + Subnet sweep + ARP LAN neighbors + Broadlink/ESPHome IR hubs + Nearby Bluetooth.
  */
 export async function scanNetwork({ targetIp = '', timeoutMs = 2200, includeSubnetSweep = true } = {}) {
   const localInterfaces = getLocalLanAddresses();
   const selfIps = new Set(localInterfaces.map((i) => i.address));
 
-  const [ssdpResults, mdnsResults, probeResults, subnetResults] = await Promise.all([
+  const [ssdpResults, mdnsRes, probeResults, subnetResults, arpNeighbors, broadlinkHubs, nearbyBluetooth] = await Promise.all([
     discoverSsdp({ timeoutMs }),
     discoverMdns({ timeoutMs: Math.min(1600, timeoutMs) }),
     targetIp ? probeHostPorts(targetIp) : Promise.resolve([]),
-    includeSubnetSweep ? scanLocalSubnet(localInterfaces) : Promise.resolve([])
+    includeSubnetSweep ? scanLocalSubnet(localInterfaces) : Promise.resolve([]),
+    discoverArpNeighbors(selfIps),
+    discoverBroadlinkIrHubs({ timeoutMs: 1000 }),
+    discoverBluetoothNearby()
   ]);
 
+  const macByHost = new Map(arpNeighbors.map((n) => [n.host, n.mac]));
+
   const deduped = new Map();
-  // Prefer richer metadata from SSDP/probe first, then mDNS, then raw subnet sweep
-  for (const item of [...probeResults, ...ssdpResults, ...mdnsResults, ...subnetResults]) {
+  for (const item of [...probeResults, ...ssdpResults, ...mdnsRes.tvHosts, ...subnetResults]) {
     if (!item.host || selfIps.has(item.host)) continue;
     const key = `${item.host}|${item.protocol}`;
     if (!deduped.has(key)) {
-      deduped.set(key, item);
+      deduped.set(key, {
+        ...item,
+        mac: item.mac || macByHost.get(item.host) || ''
+      });
     }
   }
 
+  const discovered = [...deduped.values()];
+  const tvHostsSet = new Set(discovered.map((d) => d.host));
+
+  const networkDevices = arpNeighbors.map((n) => ({
+    ...n,
+    isTv: tvHostsSet.has(n.host)
+  }));
+
+  const irHubs = [...broadlinkHubs, ...mdnsRes.irHubs].filter(
+    (hub, idx, arr) => arr.findIndex((x) => x.host === hub.host && x.driver === hub.driver) === idx
+  );
+
   return {
-    discovered: [...deduped.values()],
+    discovered,
+    irHubs,
+    networkDevices,
+    nearbyBluetooth,
     localInterfaces
   };
 }
