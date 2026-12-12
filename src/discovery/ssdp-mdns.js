@@ -8,6 +8,17 @@ const SSDP_PORT = 1900;
 const MDNS_ADDR = '224.0.0.251';
 const MDNS_PORT = 5353;
 
+const CONTROL_PORT_BY_PROTOCOL = {
+  'samsung-tizen': 8002,
+  'lg-webos': 3000,
+  'roku-ecp': 8060,
+  'sony-bravia': 80,
+  'android-tv': 6466,
+  'vizio-smartcast': 7345,
+  'philips-jointspace': 1925,
+  'panasonic-viera': 55000
+};
+
 const BRAND_PORT_PROBES = [
   { port: 8002, protocol: 'samsung-tizen', brand: 'Samsung', note: 'Samsung Tizen WSS' },
   { port: 8001, protocol: 'samsung-tizen', brand: 'Samsung', note: 'Samsung Tizen WS' },
@@ -18,7 +29,18 @@ const BRAND_PORT_PROBES = [
   { port: 7345, protocol: 'vizio-smartcast', brand: 'Vizio', note: 'Vizio SmartCast' },
   { port: 1925, protocol: 'philips-jointspace', brand: 'Philips', note: 'Philips JointSpace' },
   { port: 55000, protocol: 'panasonic-viera', brand: 'Panasonic', note: 'Panasonic Viera' },
-  { port: 80, protocol: 'sony-bravia', brand: 'Sony', note: 'Posible Sony Bravia HTTP' }
+  { port: 80, protocol: 'sony-bravia', brand: 'Sony', note: 'Sony Bravia HTTP' }
+];
+
+const SUBNET_SWEEP_PORTS = [
+  { port: 3000, protocol: 'lg-webos', brand: 'LG' },
+  { port: 8002, protocol: 'samsung-tizen', brand: 'Samsung' },
+  { port: 8001, protocol: 'samsung-tizen', brand: 'Samsung' },
+  { port: 8060, protocol: 'roku-ecp', brand: 'Roku TV' },
+  { port: 6466, protocol: 'android-tv', brand: 'Android TV / Google TV' },
+  { port: 7345, protocol: 'vizio-smartcast', brand: 'Vizio' },
+  { port: 1925, protocol: 'philips-jointspace', brand: 'Philips' },
+  { port: 55000, protocol: 'panasonic-viera', brand: 'Panasonic' }
 ];
 
 function parseSsdpHeaders(raw) {
@@ -51,14 +73,31 @@ function extractXmlTag(xml, tag) {
   return m ? m[1].trim() : '';
 }
 
+function isRouterOrNonTvDevice({ location = '', st = '', deviceType = '', friendlyName = '' }) {
+  const hay = `${location} ${st} ${deviceType} ${friendlyName}`.toLowerCase();
+  if (
+    hay.includes('upnpap.xml') ||
+    hay.includes('internetgatewaydevice') ||
+    hay.includes('wandevice') ||
+    hay.includes('wanconnectiondevice') ||
+    hay.includes('wfadevice') ||
+    hay.includes('router') ||
+    hay.includes('printer')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function fetchUpnpMetadata(location) {
   try {
     const res = await localRequest(location, { timeoutMs: 2000 });
-    if (!res.ok || !res.text) return {};
+    if (!res.ok || !res.text || /<html/i.test(res.text)) return {};
     return {
       friendlyName: extractXmlTag(res.text, 'friendlyName'),
       manufacturer: extractXmlTag(res.text, 'manufacturer'),
       modelName: extractXmlTag(res.text, 'modelName'),
+      deviceType: extractXmlTag(res.text, 'deviceType'),
       udn: extractXmlTag(res.text, 'UDN')
     };
   } catch {
@@ -89,14 +128,13 @@ export async function probeHostPorts(host) {
   const checks = await Promise.all(
     BRAND_PORT_PROBES.map(async (probe) => ({
       ...probe,
-      open: await checkTcpPort(host, probe.port, 600)
+      open: await checkTcpPort(host, probe.port, 550)
     }))
   );
 
   const openMatches = checks.filter((c) => c.open);
   if (openMatches.length === 0) return [];
 
-  // Prefer specific TV ports over generic port 80 unless Sony path responds
   const results = [];
   for (const match of openMatches) {
     if (match.port === 80) {
@@ -107,7 +145,8 @@ export async function probeHostPorts(host) {
           body: { id: 1, method: 'getInterfaceInformation', version: '1.0', params: [] },
           timeoutMs: 900
         });
-        if (!sonyCheck.ok && sonyCheck.status !== 401 && sonyCheck.status !== 403) {
+        const isValidSonyJson = sonyCheck.json && (Array.isArray(sonyCheck.json.result) || Array.isArray(sonyCheck.json.error));
+        if (!isValidSonyJson) {
           continue;
         }
       } catch {
@@ -132,10 +171,12 @@ export async function probeHostPorts(host) {
  */
 export async function discoverSsdp({ timeoutMs = 2200 } = {}) {
   const searchTargets = [
-    'ssdp:all',
     'urn:dial-multiscreen-org:service:dial:1',
     'roku:ecp',
-    'urn:schemas-upnp-org:device:MediaRenderer:1'
+    'urn:schemas-upnp-org:device:MediaRenderer:1',
+    'urn:lge-com:service:webos-second-screen:1',
+    'urn:samsung.com:device:RemoteControlReceiver:1',
+    'ssdp:all'
   ];
 
   const foundByKey = new Map();
@@ -200,22 +241,37 @@ export async function discoverSsdp({ timeoutMs = 2200 } = {}) {
   const enriched = [];
   for (const item of foundByKey.values()) {
     const meta = item.location ? await fetchUpnpMetadata(item.location) : {};
-    let port = 0;
-    try {
-      if (item.location) port = Number(new URL(item.location).port) || 80;
-    } catch {
-      port = 0;
+    if (isRouterOrNonTvDevice({ location: item.location, st: item.st, deviceType: meta.deviceType, friendlyName: meta.friendlyName })) {
+      continue;
     }
+
+    let xmlPort = 0;
+    try {
+      if (item.location) xmlPort = Number(new URL(item.location).port) || 80;
+    } catch {
+      xmlPort = 0;
+    }
+
     const inferred = inferProtocolFromMetadata({
       manufacturer: meta.manufacturer,
       server: item.server,
       st: item.st,
       model: meta.modelName,
-      port
+      port: xmlPort
     });
+
+    // Skip generic DLNA entries that didn't expose any UPnP XML metadata and don't match a TV service
+    const isTvService = inferred.protocol !== 'dlna-upnp' || Boolean(meta.friendlyName) || /mediarenderer|dial/i.test(`${item.st} ${meta.deviceType || ''}`);
+    if (!isTvService) {
+      continue;
+    }
+
+    // Use the real protocol control port (e.g. 3000 for LG webOS, 8002 for Samsung), not the UPnP XML port (e.g. 1507)
+    const controlPort = CONTROL_PORT_BY_PROTOCOL[inferred.protocol] || xmlPort;
+
     enriched.push({
       host: item.host,
-      port: port || (inferred.protocol === 'lg-webos' ? 3000 : inferred.protocol === 'samsung-tizen' ? 8002 : 0),
+      port: controlPort,
       name: meta.friendlyName || `${inferred.brand} (${item.host})`,
       brand: meta.manufacturer || inferred.brand,
       model: meta.modelName || 'Smart TV',
@@ -235,18 +291,17 @@ function buildMdnsPtrQuery(serviceName) {
     const buf = Buffer.from(label, 'utf8');
     parts.push(Buffer.from([buf.length]), buf);
   }
-  parts.push(Buffer.from([0x00, 0x00, 0x0c, 0x00, 0x01])); // PTR IN
+  parts.push(Buffer.from([0x00, 0x00, 0x0c, 0x00, 0x01]));
   return Buffer.concat(parts);
 }
 
 /**
- * Sends mDNS PTR queries for Android TV Remote, Google Cast, and AirPlay TVs.
+ * Sends mDNS PTR queries for Android TV Remote and Google Cast TVs.
  */
-export async function discoverMdns({ timeoutMs = 1800 } = {}) {
+export async function discoverMdns({ timeoutMs = 1600 } = {}) {
   const services = [
     '_androidtvremote2._tcp.local',
-    '_googlecast._tcp.local',
-    '_airplay._tcp.local'
+    '_googlecast._tcp.local'
   ];
   const hosts = new Map();
 
@@ -283,18 +338,6 @@ export async function discoverMdns({ timeoutMs = 1800 } = {}) {
           name: `Android TV (${rinfo.address})`,
           source: 'mdns'
         });
-      } else if (ascii.includes('airplay')) {
-        if (!hosts.has(rinfo.address)) {
-          hosts.set(rinfo.address, {
-            host: rinfo.address,
-            port: 7000,
-            protocol: 'dlna-upnp',
-            brand: 'AirPlay / Smart TV',
-            model: 'AirPlay Compatible',
-            name: `AirPlay TV (${rinfo.address})`,
-            source: 'mdns'
-          });
-        }
       }
     });
 
@@ -307,6 +350,50 @@ export async function discoverMdns({ timeoutMs = 1800 } = {}) {
   });
 
   return [...hosts.values()];
+}
+
+/**
+ * Fast concurrent TCP port sweep across the primary /24 subnet to catch TVs when multicast is blocked.
+ */
+export async function scanLocalSubnet(localInterfaces) {
+  const primary = localInterfaces[0];
+  if (!primary) return [];
+  const octets = primary.address.split('.');
+  if (octets.length !== 4) return [];
+  const prefix = octets.slice(0, 3).join('.');
+  const selfHost = Number(octets[3]);
+
+  const found = [];
+  const batchSize = 32;
+  const targets = [];
+  for (let i = 1; i <= 254; i += 1) {
+    if (i === selfHost) continue;
+    targets.push(`${prefix}.${i}`);
+  }
+
+  for (let idx = 0; idx < targets.length; idx += batchSize) {
+    const batch = targets.slice(idx, idx + batchSize);
+    await Promise.all(
+      batch.map(async (ip) => {
+        for (const probe of SUBNET_SWEEP_PORTS) {
+          const open = await checkTcpPort(ip, probe.port, 280);
+          if (open) {
+            found.push({
+              host: ip,
+              port: probe.port,
+              protocol: probe.protocol,
+              brand: probe.brand,
+              name: `${probe.brand} (${ip})`,
+              source: 'subnet-scan'
+            });
+            break;
+          }
+        }
+      })
+    );
+  }
+
+  return found;
 }
 
 export function getLocalLanAddresses() {
@@ -323,17 +410,23 @@ export function getLocalLanAddresses() {
 }
 
 /**
- * Full LAN discovery combining SSDP, mDNS, and optional target IP probing.
+ * Full LAN discovery combining SSDP, mDNS, optional IP probing, and fast subnet TV-port sweep.
  */
-export async function scanNetwork({ targetIp = '', timeoutMs = 2200 } = {}) {
-  const [ssdpResults, mdnsResults, probeResults] = await Promise.all([
+export async function scanNetwork({ targetIp = '', timeoutMs = 2200, includeSubnetSweep = true } = {}) {
+  const localInterfaces = getLocalLanAddresses();
+  const selfIps = new Set(localInterfaces.map((i) => i.address));
+
+  const [ssdpResults, mdnsResults, probeResults, subnetResults] = await Promise.all([
     discoverSsdp({ timeoutMs }),
-    discoverMdns({ timeoutMs: Math.min(1800, timeoutMs) }),
-    targetIp ? probeHostPorts(targetIp) : Promise.resolve([])
+    discoverMdns({ timeoutMs: Math.min(1600, timeoutMs) }),
+    targetIp ? probeHostPorts(targetIp) : Promise.resolve([]),
+    includeSubnetSweep ? scanLocalSubnet(localInterfaces) : Promise.resolve([])
   ]);
 
   const deduped = new Map();
-  for (const item of [...probeResults, ...ssdpResults, ...mdnsResults]) {
+  // Prefer richer metadata from SSDP/probe first, then mDNS, then raw subnet sweep
+  for (const item of [...probeResults, ...ssdpResults, ...mdnsResults, ...subnetResults]) {
+    if (!item.host || selfIps.has(item.host)) continue;
     const key = `${item.host}|${item.protocol}`;
     if (!deduped.has(key)) {
       deduped.set(key, item);
@@ -342,6 +435,6 @@ export async function scanNetwork({ targetIp = '', timeoutMs = 2200 } = {}) {
 
   return {
     discovered: [...deduped.values()],
-    localInterfaces: getLocalLanAddresses()
+    localInterfaces
   };
 }

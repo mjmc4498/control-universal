@@ -107,12 +107,17 @@ test('Roku ECP, Sony Bravia, Philips JointSpace, and Panasonic Viera adapters se
   }
 });
 
-test('Control Universal API server manages devices, virtual remote, macros, IR hubs, and fallback IR', async () => {
+test('Control Universal API server manages real TVs, macros, IR hubs, and fallback IR', async () => {
   const irTransmissions = [];
   const irMock = await startMockHttpServer((req, res, body) => {
     irTransmissions.push({ url: req.url, body: JSON.parse(body) });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
+  });
+
+  const rokuMock = await startMockHttpServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('OK');
   });
 
   await withTempStore(async (storePath) => {
@@ -130,20 +135,33 @@ test('Control Universal API server manages devices, virtual remote, macros, IR h
       const brands = await fetch(`${base}/api/brands`).then((r) => r.json());
       assert.ok(brands.brands.length >= 30);
 
-      // Test Virtual Demo TV command & text
-      const volRes = await fetch(`${base}/api/devices/demo-living-room/command`, {
+      // Register a real Roku/TCL TV and test commands + macro
+      const rokuTv = await fetch(`${base}/api/devices`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'TCL Sala',
+          brand: 'TCL',
+          protocol: 'roku-ecp',
+          host: '127.0.0.1',
+          port: rokuMock.port,
+          paired: true
+        })
+      }).then((r) => r.json());
+
+      const volRes = await fetch(`${base}/api/devices/${rokuTv.device.id}/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command: 'VOL_UP' })
       }).then((r) => r.json());
       assert.equal(volRes.ok, true);
-      assert.equal(volRes.state.volume, 26);
+      assert.match(volRes.detail, /VolumeUp/);
 
-      // Run Night Movie macro
+      // Run Night Movie macro on real device
       const macroRes = await fetch(`${base}/api/macros/macro-movie-night/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceId: 'demo-living-room' })
+        body: JSON.stringify({ deviceId: rokuTv.device.id })
       }).then((r) => r.json());
       assert.equal(macroRes.ok, true);
       assert.equal(macroRes.results.length, 4);
@@ -190,11 +208,12 @@ test('Control Universal API server manages devices, virtual remote, macros, IR h
     } finally {
       await new Promise((resolve) => server.close(resolve));
       await irMock.close();
+      await rokuMock.close();
     }
   });
 });
 
-test('Vercel serverless entrypoint handles /api/health, /api/discover, and virtual TV commands cleanly', async () => {
+test('Vercel serverless entrypoint handles /api/health, /api/discover, and real IR encode cleanly', async () => {
   const prevVercel = process.env.VERCEL;
   process.env.VERCEL = '1';
   const server = http.createServer((req, res) => vercelHandler(req, res));
@@ -214,12 +233,9 @@ test('Vercel serverless entrypoint handles /api/health, /api/discover, and virtu
     }).then((r) => r.json());
     assert.ok(discover.serverlessNotice);
 
-    const cmd = await fetch(`${base}/api/devices/demo-living-room/command`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'MUTE' })
-    }).then((r) => r.json());
-    assert.equal(cmd.ok, true);
+    const irRes = await fetch(`${base}/api/ir/encode?profile=lg&command=POWER`).then((r) => r.json());
+    assert.equal(irRes.protocol, 'NEC');
+    assert.equal(irRes.codeHex, '0x20DF10EF');
   } finally {
     if (prevVercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = prevVercel;

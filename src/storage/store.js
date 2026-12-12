@@ -2,21 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const DEFAULT_DEMO_DEVICE = {
-  id: 'demo-living-room',
-  name: 'TV Demo Sala (Simulador)',
-  brand: 'Control Universal Demo',
-  model: 'OmniTV 4K Virtual',
-  protocol: 'virtual-demo',
-  host: '127.0.0.1',
-  port: 0,
-  mac: '00:11:22:33:44:55',
-  paired: true,
-  room: 'Sala',
-  irProfile: 'samsung',
-  capabilities: ['wifi', 'apps', 'keyboard', 'volume', 'channels', 'power']
-};
-
 const DEFAULT_MACROS = [
   {
     id: 'macro-movie-night',
@@ -60,11 +45,11 @@ export class DeviceStore {
   constructor(filePath = defaultStorePath()) {
     this.filePath = filePath;
     this.state = {
-      devices: [structuredClone(DEFAULT_DEMO_DEVICE)],
+      devices: [],
       macros: structuredClone(DEFAULT_MACROS),
       irHubs: [],
       settings: {
-        activeDeviceId: DEFAULT_DEMO_DEVICE.id
+        activeDeviceId: null
       }
     };
     this.loaded = false;
@@ -77,11 +62,15 @@ export class DeviceStore {
       const raw = await fs.readFile(this.filePath, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.devices)) {
+        const realDevices = parsed.devices.filter((d) => d.id !== 'demo-living-room' && d.protocol !== 'virtual-demo');
+        const activeId = realDevices.some((d) => d.id === parsed.settings?.activeDeviceId)
+          ? parsed.settings.activeDeviceId
+          : (realDevices[0]?.id || null);
         this.state = {
-          devices: parsed.devices.length > 0 ? parsed.devices : [structuredClone(DEFAULT_DEMO_DEVICE)],
+          devices: realDevices,
           macros: Array.isArray(parsed.macros) && parsed.macros.length > 0 ? parsed.macros : structuredClone(DEFAULT_MACROS),
           irHubs: Array.isArray(parsed.irHubs) ? parsed.irHubs : [],
-          settings: parsed.settings || { activeDeviceId: parsed.devices[0]?.id || DEFAULT_DEMO_DEVICE.id }
+          settings: { activeDeviceId: activeId }
         };
       }
     } catch (err) {

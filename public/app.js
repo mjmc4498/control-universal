@@ -7,6 +7,7 @@ const BRIDGE_STORAGE_KEY = 'control_universal_bridge_url';
 
 const state = {
   devices: [],
+  discovered: [],
   activeDeviceId: null,
   irHubs: [],
   macros: [],
@@ -15,7 +16,8 @@ const state = {
   lanAddresses: [],
   pairingDeviceId: null,
   sseConnected: false,
-  runtime: 'local-bridge'
+  runtime: 'local-bridge',
+  sessionBridgeBase: null
 };
 
 const el = {
@@ -29,6 +31,7 @@ const el = {
   oledProto: document.getElementById('oledProto'),
   oledStatus: document.getElementById('oledStatus'),
   oledMeta: document.getElementById('oledMeta'),
+  remoteActionBanner: document.getElementById('remoteActionBanner'),
   fallbackIrCheckbox: document.getElementById('fallbackIrCheckbox'),
   textInputForm: document.getElementById('textInputForm'),
   tvTextInput: document.getElementById('tvTextInput'),
@@ -64,8 +67,28 @@ const el = {
 };
 
 function getApiBase() {
+  if (state.sessionBridgeBase !== null) {
+    return state.sessionBridgeBase.replace(/\/+$/, '');
+  }
   const custom = localStorage.getItem(BRIDGE_STORAGE_KEY) || '';
   return custom.replace(/\/+$/, '');
+}
+
+async function detectLocalBridgeIfCloud() {
+  if (localStorage.getItem(BRIDGE_STORAGE_KEY)) return null;
+  try {
+    const res = await fetch('http://localhost:3840/api/health', {
+      signal: AbortSignal.timeout(1500)
+    });
+    if (!res.ok) return null;
+    const health = await res.json();
+    if (health?.ok && health.runtime === 'local-bridge') {
+      return 'http://localhost:3840';
+    }
+  } catch {
+    // Local bridge not reachable from this browser context
+  }
+  return null;
 }
 
 async function api(path, options = {}) {
@@ -144,12 +167,68 @@ function getActiveDevice() {
   return state.devices.find((d) => d.id === state.activeDeviceId) || state.devices[0] || null;
 }
 
-function updateOledFromDevice(device, detailText = null) {
+function renderActionBanner(device) {
+  el.remoteActionBanner.innerHTML = '';
+
+  if (state.runtime === 'vercel-serverless' && !getApiBase()) {
+    el.remoteActionBanner.hidden = false;
+    const msg = document.createElement('span');
+    msg.textContent = 'Modo Nube: inicia el puente Wi-Fi local (npm start) o conecta un emisor IR externo.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = 'Configurar Puente';
+    btn.addEventListener('click', () => el.bridgesDialog.showModal());
+    el.remoteActionBanner.append(msg, btn);
+    return;
+  }
+
   if (!device) {
-    el.activeTvLabel.textContent = 'Sin TV seleccionado';
+    el.remoteActionBanner.hidden = false;
+    const msg = document.createElement('span');
+    msg.textContent = state.discovered.length
+      ? `Se detectaron ${state.discovered.length} TV(s) en tu Wi-Fi. Agrégalo en "Mis TVs".`
+      : 'Agrega o escanea tu televisor real en tu red Wi-Fi o por Infrarrojo.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = 'Buscar / Agregar TV';
+    btn.addEventListener('click', () => {
+      el.addTvDialog.showModal();
+      runDiscovery(el.probeIpInput.value.trim());
+    });
+    el.remoteActionBanner.append(msg, btn);
+    return;
+  }
+
+  if (!device.paired) {
+    el.remoteActionBanner.hidden = false;
+    const msg = document.createElement('span');
+    msg.textContent = `Empareja "${device.name}" para autorizar el control.`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = 'Emparejar ahora';
+    btn.addEventListener('click', () => openPairDialog(device));
+    el.remoteActionBanner.append(msg, btn);
+    return;
+  }
+
+  el.remoteActionBanner.hidden = true;
+}
+
+function updateOledFromDevice(device, detailText = null) {
+  renderActionBanner(device);
+
+  if (!device) {
+    el.activeTvLabel.textContent = state.runtime === 'vercel-serverless' && !getApiBase()
+      ? 'Sin puente local'
+      : 'Sin TV seleccionado';
     el.oledBrand.textContent = 'Control Universal';
-    el.oledProto.textContent = 'OFFLINE';
-    el.oledStatus.textContent = 'Agrega un televisor para comenzar';
+    el.oledProto.textContent = state.runtime === 'vercel-serverless' && !getApiBase() ? 'NUBE' : 'WI-FI / IR';
+    el.oledStatus.textContent = state.discovered.length
+      ? `${state.discovered.length} TV detectado(s) en tu Wi-Fi — selecciona uno`
+      : 'Agrega o escanea un televisor real para comenzar';
     el.statusDot.classList.add('offline');
     return;
   }
@@ -157,16 +236,26 @@ function updateOledFromDevice(device, detailText = null) {
   el.activeTvLabel.textContent = device.name;
   el.oledBrand.textContent = `${device.brand} · ${device.room || 'General'}`;
   el.oledProto.textContent = device.protocol.toUpperCase();
-  el.statusDot.classList.toggle('offline', !device.paired && device.protocol !== 'virtual-demo');
+  el.statusDot.classList.toggle('offline', !device.paired);
   if (detailText) {
     el.oledStatus.textContent = detailText;
   } else {
-    el.oledStatus.textContent = device.host ? `Conectado a ${device.host}` : 'Listo para enviar comandos';
+    el.oledStatus.textContent = device.host ? `Listo · ${device.host}:${device.port || 'auto'}` : 'Listo para enviar comandos';
   }
 }
 
 function renderDevices() {
   el.deviceList.innerHTML = '';
+
+  if (state.devices.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'device-empty-note';
+    empty.textContent = state.discovered.length
+      ? 'TVs detectados en tu Wi-Fi listos para agregar:'
+      : 'Aún no hay televisores guardados. Pulsa "Escanear Red" o "+ Agregar / Buscar TV".';
+    el.deviceList.appendChild(empty);
+  }
+
   for (const dev of state.devices) {
     const li = document.createElement('li');
     li.className = `device-item ${dev.id === state.activeDeviceId ? 'active' : ''}`;
@@ -208,27 +297,54 @@ function renderDevices() {
     pairBtn.textContent = 'Emparejar';
     pairBtn.addEventListener('click', () => openPairDialog(dev));
 
-    actions.append(useBtn, pairBtn);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-ghost btn-sm';
+    delBtn.textContent = 'Quitar';
+    delBtn.addEventListener('click', async () => {
+      const res = await api(`/api/devices/${encodeURIComponent(dev.id)}`, { method: 'DELETE' });
+      state.devices = state.devices.filter((d) => d.id !== dev.id);
+      state.activeDeviceId = res.activeDeviceId;
+      renderDevices();
+      updateOledFromDevice(getActiveDevice());
+      showToast(`Televisor "${dev.name}" eliminado.`);
+    });
 
-    if (dev.id !== 'demo-living-room') {
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'btn btn-ghost btn-sm';
-      delBtn.textContent = 'Quitar';
-      delBtn.addEventListener('click', async () => {
-        const res = await api(`/api/devices/${encodeURIComponent(dev.id)}`, { method: 'DELETE' });
-        state.devices = state.devices.filter((d) => d.id !== dev.id);
-        state.activeDeviceId = res.activeDeviceId;
-        renderDevices();
-        updateOledFromDevice(getActiveDevice());
-        showToast(`Televisor "${dev.name}" eliminado.`);
-      });
-      actions.append(delBtn);
-    }
-
+    actions.append(useBtn, pairBtn, delBtn);
     li.append(top, meta, actions);
     el.deviceList.appendChild(li);
   }
+
+  // Show newly discovered LAN TVs that aren't saved yet
+  const savedHosts = new Set(state.devices.map((d) => `${d.host}|${d.protocol}`));
+  for (const found of state.discovered) {
+    if (savedHosts.has(`${found.host}|${found.protocol}`)) continue;
+    const li = document.createElement('li');
+    li.className = 'device-item';
+    li.innerHTML = `
+      <div class="device-top">
+        <span class="device-name">${found.name}</span>
+        <span class="device-meta">Detectado</span>
+      </div>
+      <div class="device-meta">${found.brand} · ${found.protocol} (${found.host}:${found.port || 'auto'})</div>
+    `;
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-primary btn-sm';
+    addBtn.textContent = 'Conectar y Controlar';
+    addBtn.addEventListener('click', async () => {
+      const saved = await api('/api/devices', { method: 'POST', body: JSON.stringify(found) });
+      await api(`/api/devices/${encodeURIComponent(saved.device.id)}/activate`, { method: 'POST' });
+      await refreshDevices();
+      showToast(`"${saved.device.name}" agregado. Pulsa Emparejar si tu TV pide permiso.`);
+    });
+    const actions = document.createElement('div');
+    actions.className = 'device-actions';
+    actions.appendChild(addBtn);
+    li.appendChild(actions);
+    el.deviceList.appendChild(li);
+  }
+
   updateOledFromDevice(getActiveDevice());
 }
 
@@ -258,14 +374,14 @@ function renderMacros() {
 
 function renderLanAccess() {
   if (state.runtime === 'vercel-serverless' && !getApiBase()) {
-    el.lanAccessBox.innerHTML = 'Modo Nube (Vercel): prueba el Simulador OmniTV, genera códigos IR o conecta un puente local en <strong>Marcas y Puentes IR</strong>.';
+    el.lanAccessBox.innerHTML = 'Modo Nube (Vercel): para controlar TVs de tu Wi-Fi en casa, inicia el puente local (<code>npm start</code>) en este equipo o ingresa la URL HTTPS en <strong>Marcas y Puentes IR</strong>.';
     return;
   }
   if (!state.lanAddresses.length) {
     el.lanAccessBox.textContent = `Puente conectado: ${getApiBase() || window.location.origin}`;
     return;
   }
-  const port = window.location.port || '3840';
+  const port = '3840';
   const urls = state.lanAddresses.map((a) => `<code>http://${a.address}:${port}</code>`).join(' ');
   el.lanAccessBox.innerHTML = `Controla desde tu móvil en el mismo Wi-Fi: ${urls}`;
 }
@@ -485,10 +601,17 @@ async function bootstrap() {
   setupDialogLightDismiss(el.pairDialog);
   setupDialogLightDismiss(el.bridgesDialog);
 
-  const [health, brandsData] = await Promise.all([
-    api('/api/health'),
-    api('/api/brands')
-  ]);
+  let health = await api('/api/health');
+  if (health.runtime === 'vercel-serverless' && !getApiBase()) {
+    const localBridge = await detectLocalBridgeIfCloud();
+    if (localBridge) {
+      state.sessionBridgeBase = localBridge;
+      health = await api('/api/health');
+      showToast('Conectado automáticamente a tu puente Wi-Fi local (localhost:3840).');
+    }
+  }
+
+  const brandsData = await api('/api/brands');
   state.lanAddresses = health.lanAddresses || [];
   state.runtime = health.runtime || 'local-bridge';
   state.brands = brandsData.brands || [];
@@ -496,12 +619,25 @@ async function bootstrap() {
 
   el.bridgeUrlInput.value = getApiBase();
   el.runtimeModeHint.textContent = state.runtime === 'vercel-serverless'
-    ? 'Ejecutándose en Vercel (Nube). Para TVs en tu Wi-Fi privado, ejecuta "npm start" en tu casa y enlázalo con un túnel HTTPS.'
-    : `Conectado al puente local (${getApiBase() || window.location.origin}) con acceso directo a la red Wi-Fi.`;
+    ? 'Ejecutándose en Vercel (Nube). Inicia "npm start" en tu Mac/PC para que esta web controle tus TVs por Wi-Fi automáticamente, o pega un túnel HTTPS.'
+    : `Conectado al puente Wi-Fi real (${getApiBase() || window.location.origin}) con control directo sobre tu red local.`;
 
   renderLanAccess();
   renderBrandsAndIr();
   await refreshDevices();
+
+  // Auto-discover real TVs on the LAN when running with a local bridge and no TV is saved yet
+  if (state.runtime !== 'vercel-serverless' && state.devices.length === 0) {
+    api('/api/discover', { method: 'POST', body: JSON.stringify({ timeoutMs: 2200 }) })
+      .then((res) => {
+        if (Array.isArray(res.discovered) && res.discovered.length > 0) {
+          state.discovered = res.discovered;
+          renderDevices();
+          showToast(`${res.discovered.length} televisor(es) encontrado(s) en tu Wi-Fi.`);
+        }
+      })
+      .catch(() => {});
+  }
 
   // Mobile tab navigation
   document.querySelectorAll('[data-mobile-tab]').forEach((tabBtn) => {
