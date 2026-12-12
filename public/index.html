@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#090d16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Control Universal">
+  <title>Control Universal — Mando Multiprotocolo para Cualquier TV</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#remote-main">Saltar al control remoto</a>
+
+  <header class="app-header">
+    <div class="brand-group">
+      <img src="/icon.svg" alt="" width="34" height="34" class="brand-logo">
+      <div>
+        <h1 class="app-title">Control Universal</h1>
+        <p class="app-subtitle">Wi-Fi Smart TV · Puente IR · HDMI-CEC</p>
+      </div>
+    </div>
+
+    <div class="header-actions toolbar">
+      <div class="active-tv-pill" id="activeTvBadge" aria-live="polite">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="activeTvLabel">Cargando...</span>
+      </div>
+
+      <button type="button" class="btn btn-secondary" id="openBridgesBtn">
+        Marcas y Puentes IR
+      </button>
+      <button type="button" class="btn btn-primary" id="openAddTvBtn">
+        + Agregar / Buscar TV
+      </button>
+      <button type="button" class="btn btn-icon" id="themeToggleBtn" aria-label="Cambiar tema claro u oscuro" title="Cambiar tema">
+        <span aria-hidden="true" id="themeIcon">◐</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace-grid">
+    <!-- Panel izquierdo: Televisores, Escáner y Macros -->
+    <aside class="sidebar-panel" aria-label="Televisores y herramientas">
+      <section class="card mobile-panel" data-panel="devices">
+        <div class="card-head">
+          <h2>Tus Televisores</h2>
+          <button type="button" class="btn btn-ghost btn-sm" id="scanLanBtn">Escanear Red</button>
+        </div>
+        <ul class="device-list" id="deviceList"></ul>
+        <div class="lan-access-box" id="lanAccessBox"></div>
+      </section>
+
+      <section class="card mobile-panel" data-panel="macros">
+        <div class="card-head">
+          <h2>Escenas y Macros</h2>
+        </div>
+        <div class="macro-grid" id="macroList"></div>
+      </section>
+
+      <section class="card mobile-panel" data-panel="logs">
+        <div class="card-head">
+          <h2>Consola de Protocolo</h2>
+          <button type="button" class="btn btn-ghost btn-sm" id="clearLogBtn">Limpiar</button>
+        </div>
+        <ul class="telemetry-log" id="telemetryLog" aria-live="polite"></ul>
+      </section>
+    </aside>
+
+    <!-- Panel central: Mando Universal Ergonómico -->
+    <section id="remote-main" class="remote-stage mobile-panel is-active" data-panel="remote" aria-label="Control Remoto Universal">
+      <div class="remote-chassis">
+        <!-- Pantalla OLED de estado del TV activo -->
+        <div class="remote-oled" id="remoteOled">
+          <div class="oled-top">
+            <span class="oled-brand" id="oledBrand">Control Universal</span>
+            <span class="oled-proto" id="oledProto">READY</span>
+          </div>
+          <div class="oled-main" id="oledStatus">Selecciona o prueba el TV Demo</div>
+          <div class="oled-meta" id="oledMeta">Atajos: Flechas · Enter · +/- Volumen · M Silencio</div>
+        </div>
+
+        <!-- Fila superior: Encendido, Entrada, Ajustes, Info -->
+        <div class="remote-top-row">
+          <button type="button" class="r-btn r-power" data-cmd="POWER" aria-label="Encender o apagar televisor" title="Encender / Apagar">
+            <span aria-hidden="true">⏻</span>
+            <span class="btn-caption">Power</span>
+          </button>
+          <button type="button" class="r-btn" data-cmd="SOURCE" aria-label="Cambiar entrada HDMI o fuente">
+            <span aria-hidden="true">⇄</span>
+            <span class="btn-caption">Fuente</span>
+          </button>
+          <button type="button" class="r-btn" data-cmd="SETTINGS" aria-label="Ajustes del televisor">
+            <span aria-hidden="true">⚙</span>
+            <span class="btn-caption">Ajustes</span>
+          </button>
+          <button type="button" class="r-btn" data-cmd="INFO" aria-label="Información del programa">
+            <span aria-hidden="true">ⓘ</span>
+            <span class="btn-caption">Info</span>
+          </button>
+        </div>
+
+        <!-- Encendido / Apagado discreto + Wake-on-LAN -->
+        <div class="discrete-power-row">
+          <button type="button" class="chip-btn" data-cmd="POWER_ON">Encender (ON)</button>
+          <button type="button" class="chip-btn" data-cmd="POWER_OFF">Apagar (OFF)</button>
+          <button type="button" class="chip-btn" id="wolBtn" title="Enviar paquete Wake-on-LAN">Despertar Wi-Fi/LAN</button>
+        </div>
+
+        <!-- Barra rápida de Streaming -->
+        <div class="app-launchers" aria-label="Aplicaciones rápidas">
+          <button type="button" class="app-btn app-netflix" data-cmd="NETFLIX">Netflix</button>
+          <button type="button" class="app-btn app-youtube" data-cmd="YOUTUBE">YouTube</button>
+          <button type="button" class="app-btn app-prime" data-cmd="PRIME">Prime</button>
+          <button type="button" class="app-btn app-disney" data-cmd="DISNEY">Disney+</button>
+        </div>
+
+        <!-- Cruceta direccional D-Pad + OK -->
+        <div class="dpad-zone">
+          <button type="button" class="r-btn dpad-corner" data-cmd="BACK" aria-label="Volver atrás">↩ Atrás</button>
+          <div class="dpad-ring" role="group" aria-label="Navegación direccional">
+            <button type="button" class="dpad-btn dpad-up" data-cmd="UP" aria-label="Arriba">▲</button>
+            <button type="button" class="dpad-btn dpad-left" data-cmd="LEFT" aria-label="Izquierda">◀</button>
+            <button type="button" class="dpad-btn dpad-ok" data-cmd="OK" aria-label="Aceptar u OK">OK</button>
+            <button type="button" class="dpad-btn dpad-right" data-cmd="RIGHT" aria-label="Derecha">▶</button>
+            <button type="button" class="dpad-btn dpad-down" data-cmd="DOWN" aria-label="Abajo">▼</button>
+          </div>
+          <button type="button" class="r-btn dpad-corner" data-cmd="HOME" aria-label="Ir al menú inicio">⌂ Inicio</button>
+        </div>
+
+        <!-- Controles principales: Volumen, Silencio/Menú y Canales -->
+        <div class="rockers-grid">
+          <div class="rocker" role="group" aria-label="Volumen">
+            <button type="button" class="rocker-btn" data-cmd="VOL_UP" aria-label="Subir volumen">+</button>
+            <span class="rocker-label">VOL</span>
+            <button type="button" class="rocker-btn" data-cmd="VOL_DOWN" aria-label="Bajar volumen">−</button>
+          </div>
+
+          <div class="center-stack">
+            <button type="button" class="r-btn" data-cmd="MUTE" aria-label="Silenciar o reactivar audio">
+              <span aria-hidden="true">🔇</span>
+              <span class="btn-caption">Mute</span>
+            </button>
+            <button type="button" class="r-btn" data-cmd="MENU" aria-label="Abrir menú del televisor">
+              <span aria-hidden="true">☰</span>
+              <span class="btn-caption">Menú</span>
+            </button>
+          </div>
+
+          <div class="rocker" role="group" aria-label="Canales">
+            <button type="button" class="rocker-btn" data-cmd="CH_UP" aria-label="Canal siguiente">▲</button>
+            <span class="rocker-label">CH</span>
+            <button type="button" class="rocker-btn" data-cmd="CH_DOWN" aria-label="Canal anterior">▼</button>
+          </div>
+        </div>
+
+        <!-- Controles de reproducción -->
+        <div class="media-bar" role="group" aria-label="Controles multimedia">
+          <button type="button" class="r-btn" data-cmd="REWIND" aria-label="Retroceder">⏪</button>
+          <button type="button" class="r-btn" data-cmd="PLAY" aria-label="Reproducir">▶</button>
+          <button type="button" class="r-btn" data-cmd="PAUSE" aria-label="Pausar">⏸</button>
+          <button type="button" class="r-btn" data-cmd="STOP" aria-label="Detener">⏹</button>
+          <button type="button" class="r-btn" data-cmd="FAST_FORWARD" aria-label="Avanzar rápido">⏩</button>
+        </div>
+
+        <!-- Teclado numérico + Botones de color -->
+        <details class="numpad-disclosure">
+          <summary>Teclado Numérico y Teclas de Color</summary>
+          <div class="numpad-grid">
+            <button type="button" class="r-btn" data-cmd="NUM_1">1</button>
+            <button type="button" class="r-btn" data-cmd="NUM_2">2</button>
+            <button type="button" class="r-btn" data-cmd="NUM_3">3</button>
+            <button type="button" class="r-btn" data-cmd="NUM_4">4</button>
+            <button type="button" class="r-btn" data-cmd="NUM_5">5</button>
+            <button type="button" class="r-btn" data-cmd="NUM_6">6</button>
+            <button type="button" class="r-btn" data-cmd="NUM_7">7</button>
+            <button type="button" class="r-btn" data-cmd="NUM_8">8</button>
+            <button type="button" class="r-btn" data-cmd="NUM_9">9</button>
+            <button type="button" class="r-btn" data-cmd="MENU">Menu</button>
+            <button type="button" class="r-btn" data-cmd="NUM_0">0</button>
+            <button type="button" class="r-btn" data-cmd="BACK">Borrar</button>
+          </div>
+          <div class="color-keys-row">
+            <button type="button" class="color-dot dot-red" data-cmd="COLOR_RED" aria-label="Botón rojo"></button>
+            <button type="button" class="color-dot dot-green" data-cmd="COLOR_GREEN" aria-label="Botón verde"></button>
+            <button type="button" class="color-dot dot-yellow" data-cmd="COLOR_YELLOW" aria-label="Botón amarillo"></button>
+            <button type="button" class="color-dot dot-blue" data-cmd="COLOR_BLUE" aria-label="Botón azul"></button>
+          </div>
+        </details>
+
+        <!-- Teclado de texto directo para búsquedas en el TV -->
+        <form class="text-cast-form" id="textInputForm">
+          <label for="tvTextInput" class="visually-hidden">Enviar texto al televisor</label>
+          <input id="tvTextInput" type="text" placeholder="Escribe texto para buscar en tu TV..." autocomplete="off">
+          <button type="submit" class="btn btn-primary btn-sm">Enviar</button>
+        </form>
+
+        <!-- Toggle de fallback IR automático -->
+        <label class="fallback-toggle">
+          <input type="checkbox" id="fallbackIrCheckbox" checked>
+          <span>Respaldo IR automático si falla el control Wi-Fi</span>
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <!-- Diálogo modal: Agregar o Descubrir TV -->
+  <dialog id="addTvDialog" closedby="any" aria-labelledby="addTvTitle">
+    <div class="dialog-header">
+      <h1 id="addTvTitle">Agregar o Descubrir Televisor</h1>
+      <button type="button" class="btn btn-ghost btn-icon" data-close-dialog="addTvDialog" aria-label="Cerrar">✕</button>
+    </div>
+
+    <div class="dialog-body">
+      <div class="discovery-box">
+        <div class="discovery-controls">
+          <input type="text" id="probeIpInput" placeholder="IP opcional para escaneo directo (ej. 192.168.1.50)" aria-label="IP opcional del televisor">
+          <button type="button" class="btn btn-secondary" id="modalScanBtn">Buscar en Wi-Fi</button>
+        </div>
+        <div id="discoveredList" class="discovered-results"></div>
+      </div>
+
+      <hr class="divider">
+
+      <form id="addTvForm" class="form-grid">
+        <label>
+          <span>Nombre del Televisor</span>
+          <input name="name" required placeholder="Ej. TV Sala Samsung">
+        </label>
+
+        <label>
+          <span>Marca / Modelo</span>
+          <select name="brand" id="brandSelect"></select>
+        </label>
+
+        <label>
+          <span>Protocolo de Control</span>
+          <select name="protocol" id="protocolSelect">
+            <option value="samsung-tizen">Samsung Smart TV (Tizen Wi-Fi)</option>
+            <option value="lg-webos">LG webOS (SSAP Wi-Fi)</option>
+            <option value="roku-ecp">Roku TV / TCL / Hisense (ECP Wi-Fi)</option>
+            <option value="sony-bravia">Sony Bravia (REST / IRCC-IP)</option>
+            <option value="android-tv">Android TV / Google TV</option>
+            <option value="vizio-smartcast">Vizio SmartCast</option>
+            <option value="philips-jointspace">Philips JointSpace</option>
+            <option value="panasonic-viera">Panasonic Viera</option>
+            <option value="dlna-upnp">DLNA / UPnP Universal (Wi-Fi)</option>
+            <option value="ir-bridge">Puente Infrarrojo (IR — Cualquier TV antiguo/sin Wi-Fi)</option>
+            <option value="hdmi-cec">HDMI-CEC Universal (Cualquier TV por HDMI)</option>
+            <option value="virtual-demo">Simulador OmniTV (Demo)</option>
+          </select>
+        </label>
+
+        <label>
+          <span>Dirección IP (para Wi-Fi o puente remoto)</span>
+          <input name="host" id="hostInput" placeholder="Ej. 192.168.1.45">
+        </label>
+
+        <label>
+          <span>Puerto</span>
+          <input name="port" id="portInput" type="number" min="0" max="65535" placeholder="Automático">
+        </label>
+
+        <label>
+          <span>Dirección MAC (para Wake-on-LAN)</span>
+          <input name="mac" placeholder="AA:BB:CC:DD:EE:FF">
+        </label>
+
+        <label>
+          <span>Perfil Infrarrojo (Respaldo / TV clásico)</span>
+          <select name="irProfile" id="irProfileSelect"></select>
+        </label>
+
+        <label>
+          <span>Habitación</span>
+          <input name="room" value="Sala" placeholder="Sala, Dormitorio...">
+        </label>
+
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-ghost" data-close-dialog="addTvDialog">Cancelar</button>
+          <button type="submit" class="btn btn-primary" autofocus>Guardar Televisor</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Diálogo modal: Emparejamiento (PIN / PSK / Autorización) -->
+  <dialog id="pairDialog" closedby="any" aria-labelledby="pairDialogTitle">
+    <div class="dialog-header">
+      <h1 id="pairDialogTitle">Emparejar Televisor</h1>
+      <button type="button" class="btn btn-ghost btn-icon" data-close-dialog="pairDialog" aria-label="Cerrar">✕</button>
+    </div>
+    <form id="pairForm" class="dialog-body form-grid">
+      <p id="pairInstructions" class="hint-text"></p>
+      <label id="pairPinField" hidden>
+        <span>Código PIN mostrado en TV</span>
+        <input name="pin" placeholder="Ej. 1234" inputmode="numeric">
+      </label>
+      <label id="pairPskField" hidden>
+        <span>Clave Pre-Compartida (Sony PSK)</span>
+        <input name="psk" placeholder="Ej. 0000">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" data-close-dialog="pairDialog">Cerrar</button>
+        <button type="submit" class="btn btn-primary">Conectar / Emparejar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Diálogo modal: Catálogo Universal de Marcas y Puentes IR/HDMI -->
+  <dialog id="bridgesDialog" closedby="any" aria-labelledby="bridgesDialogTitle">
+    <div class="dialog-header">
+      <h1 id="bridgesDialogTitle">Cobertura Universal: Marcas, IR y HDMI-CEC</h1>
+      <button type="button" class="btn btn-ghost btn-icon" data-close-dialog="bridgesDialog" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="dialog-body">
+      <section class="bridge-section">
+        <h2>0. Servidor / Puente de Red Local</h2>
+        <p class="hint-text" id="runtimeModeHint">Comprobando modo de ejecución...</p>
+        <form id="bridgeUrlForm" class="discovery-controls">
+          <input type="url" id="bridgeUrlInput" placeholder="URL Puente HTTPS opcional (ej. https://mi-casa.trycloudflare.com)" aria-label="URL de puente remoto">
+          <button type="submit" class="btn btn-secondary btn-sm">Conectar Puente</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="resetBridgeUrlBtn">Usar Actual</button>
+        </form>
+      </section>
+
+      <hr class="divider">
+
+      <section class="bridge-section">
+        <h2>1. Emisores Infrarrojos Físicos (para TVs sin Wi-Fi)</h2>
+        <p class="hint-text">Conecta un hub IR en tu Wi-Fi (Broadlink RM, ESPHome, Tasmota o LIRC) para controlar televisores CRT, antiguos, hoteleros o sin red.</p>
+        <ul id="irHubList" class="hub-list"></ul>
+
+        <form id="addHubForm" class="form-grid compact-grid">
+          <label>
+            <span>Nombre del Hub IR</span>
+            <input name="name" required placeholder="Ej. Broadlink Sala">
+          </label>
+          <label>
+            <span>Tipo de Emisor</span>
+            <select name="driver">
+              <option value="esphome-http">ESPHome IR Blaster (HTTP)</option>
+              <option value="tasmota-http">Tasmota IR (HTTP)</option>
+              <option value="broadlink">Broadlink RM Mini / Pro (UDP)</option>
+              <option value="lirc-tcp">LIRC Daemon (TCP 8765)</option>
+              <option value="webhook">Webhook JSON personalizado</option>
+            </select>
+          </label>
+          <label>
+            <span>IP del Hub</span>
+            <input name="host" required placeholder="192.168.1.90">
+          </label>
+          <label>
+            <span>Puerto</span>
+            <input name="port" type="number" value="80">
+          </label>
+          <div class="dialog-actions">
+            <button type="submit" class="btn btn-primary btn-sm">Agregar Emisor IR</button>
+          </div>
+        </form>
+      </section>
+
+      <hr class="divider">
+
+      <section class="bridge-section">
+        <h2>2. Generador e Inspector de Códigos IR (Pronto / Broadlink / NEC)</h2>
+        <div class="ir-inspector-controls">
+          <select id="irTestProfile" aria-label="Perfil IR"></select>
+          <select id="irTestCmd" aria-label="Comando IR">
+            <option value="POWER">POWER</option>
+            <option value="VOL_UP">VOL_UP</option>
+            <option value="VOL_DOWN">VOL_DOWN</option>
+            <option value="MUTE">MUTE</option>
+            <option value="CH_UP">CH_UP</option>
+            <option value="HOME">HOME</option>
+            <option value="SOURCE">SOURCE</option>
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" id="inspectIrBtn">Generar Código IR</button>
+        </div>
+        <pre id="irCodePreview" class="code-preview">Selecciona una marca y pulsa "Generar Código IR".</pre>
+      </section>
+
+      <hr class="divider">
+
+      <section class="bridge-section">
+        <h2>3. Directorio de Marcas Soportadas (<span id="brandCount">0</span>+)</h2>
+        <input type="search" id="brandFilterInput" placeholder="Filtrar marca (Samsung, LG, Kalley, Sony, CRT...)" aria-label="Filtrar marcas de TV">
+        <div id="brandDirectory" class="brand-directory"></div>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Barra de navegación móvil inferior (adaptable tipo app nativa) -->
+  <nav class="mobile-bottom-nav" aria-label="Navegación móvil">
+    <button type="button" class="mobile-tab-btn is-active" data-mobile-tab="remote">
+      <span aria-hidden="true">📱</span>
+      <span>Mando</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-mobile-tab="devices">
+      <span aria-hidden="true">📺</span>
+      <span>Mis TVs</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-mobile-tab="macros">
+      <span aria-hidden="true">⚡</span>
+      <span>Escenas</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-mobile-tab="logs">
+      <span aria-hidden="true">📟</span>
+      <span>Consola</span>
+    </button>
+  </nav>
+
+  <!-- Contenedor accesible de notificaciones Toast con Popover manual -->
+  <div role="region" aria-label="Notificaciones" class="toast-region" id="toastRegion"></div>
+  <p class="visually-hidden">Anuncios del lector de pantalla</p>
+  <div id="srLiveRegion" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

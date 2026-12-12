@@ -1,0 +1,16 @@
+{
+  "name": "Control Universal",
+  "short_name": "Control Universal",
+  "description": "Controla televisores de cualquier marca o modelo por Wi-Fi, Infrarrojo y HDMI-CEC.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
