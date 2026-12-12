@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { DeviceStore } from './storage/store.js';
 import { createAdapterRegistry } from './adapters/registry.js';
 import { isValidCommand } from './core/commands.js';
-import { scanNetwork, getLocalLanAddresses } from './discovery/ssdp-mdns.js';
+import { scanNetwork, getLocalLanAddresses, probeHostPorts } from './discovery/ssdp-mdns.js';
 import { encodeIrCommand, IR_PROFILES } from './ir/encoder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -295,19 +295,23 @@ export async function createAppServer({ storePath } = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/discover') {
+        const body = await readJsonBody(req);
+        const targetIp = typeof body.targetIp === 'string' ? body.targetIp.trim() : '';
         if (process.env.VERCEL) {
+          const probeResults = targetIp ? await probeHostPorts(targetIp) : [];
           return sendJson(res, 200, {
-            discovered: [],
+            discovered: probeResults,
             irHubs: [],
             networkDevices: [],
             nearbyBluetooth: [],
             localInterfaces: [],
-            serverlessNotice: 'En modo nube (Vercel), el escaneo multicast de tu Wi-Fi requiere conectar un Puente Local (npm start) o ingresar la IP pública/túnel de tu puente.'
+            serverlessNotice: probeResults.length
+              ? null
+              : 'La nube de Vercel no tiene acceso directo al Wi-Fi privado de tu casa. Inicia el puente local (npm start) en tu red o conecta un túnel HTTPS en Marcas y Puentes IR.'
           });
         }
-        const body = await readJsonBody(req);
         const result = await scanNetwork({
-          targetIp: typeof body.targetIp === 'string' ? body.targetIp.trim() : '',
+          targetIp,
           timeoutMs: Number(body.timeoutMs) || 2200
         });
         broadcastEvent('telemetry', {

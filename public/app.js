@@ -76,19 +76,22 @@ function getApiBase() {
 
 async function detectLocalBridgeIfCloud() {
   if (localStorage.getItem(BRIDGE_STORAGE_KEY)) return null;
+  const candidates = ['http://localhost:3840', 'http://127.0.0.1:3840'];
   try {
-    const res = await fetch('http://localhost:3840/api/health', {
-      signal: AbortSignal.timeout(1500)
-    });
-    if (!res.ok) return null;
-    const health = await res.json();
-    if (health?.ok && health.runtime === 'local-bridge') {
-      return 'http://localhost:3840';
-    }
+    return await Promise.any(
+      candidates.map(async (origin) => {
+        const res = await fetch(`${origin}/api/health`, {
+          signal: AbortSignal.timeout(3000)
+        });
+        if (!res.ok) throw new Error('offline');
+        const health = await res.json();
+        if (health?.ok && health.runtime === 'local-bridge') return origin;
+        throw new Error('not-local-bridge');
+      })
+    );
   } catch {
-    // Local bridge not reachable from this browser context
+    return null;
   }
-  return null;
 }
 
 async function api(path, options = {}) {
@@ -173,13 +176,27 @@ function renderActionBanner(device) {
   if (state.runtime === 'vercel-serverless' && !getApiBase()) {
     el.remoteActionBanner.hidden = false;
     const msg = document.createElement('span');
-    msg.textContent = 'Modo Nube: inicia el puente Wi-Fi local (npm start) o conecta un emisor IR externo.';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-primary btn-sm';
-    btn.textContent = 'Configurar Puente';
-    btn.addEventListener('click', () => el.bridgesDialog.showModal());
-    el.remoteActionBanner.append(msg, btn);
+    msg.textContent = 'Conecta un puente Wi-Fi local (localhost:3840) o un túnel HTTPS para controlar TVs en tu red privada.';
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'btn btn-primary btn-sm';
+    retryBtn.textContent = 'Reintentar Puente';
+    retryBtn.addEventListener('click', async () => {
+      const found = await detectLocalBridgeIfCloud();
+      if (found) {
+        state.sessionBridgeBase = found;
+        showToast('Puente Wi-Fi local conectado.');
+        window.location.reload();
+      } else {
+        showToast('No se detectó puente en localhost:3840. Asegúrate de tener "npm start" activo o configura tu URL HTTPS.', 'error');
+      }
+    });
+    const cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.className = 'btn btn-secondary btn-sm';
+    cfgBtn.textContent = 'Configurar Túnel';
+    cfgBtn.addEventListener('click', () => el.bridgesDialog.showModal());
+    el.remoteActionBanner.append(msg, retryBtn, cfgBtn);
     return;
   }
 
@@ -735,6 +752,16 @@ async function bootstrap() {
         }
       })
       .catch(() => {});
+  } else if (state.runtime === 'vercel-serverless' && !getApiBase()) {
+    // Poll client-side for localhost bridge coming online so open Vercel tabs connect automatically
+    const bridgeWatcher = setInterval(async () => {
+      const found = await detectLocalBridgeIfCloud();
+      if (found) {
+        clearInterval(bridgeWatcher);
+        state.sessionBridgeBase = found;
+        window.location.reload();
+      }
+    }, 5000);
   }
 
   // Mobile tab navigation
