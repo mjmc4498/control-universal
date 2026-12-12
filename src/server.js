@@ -148,7 +148,9 @@ export async function createAppServer({ storePath } = {}) {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
-          Connection: 'keep-alive'
+          Connection: 'keep-alive',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Private-Network': 'true'
         });
         res.write(`event: connected\ndata: ${JSON.stringify({ app: 'Control Universal' })}\n\n`);
         sseClients.add(res);
