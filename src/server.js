@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DeviceStore } from './storage/store.js';
@@ -9,8 +10,12 @@ import { scanNetwork, getLocalLanAddresses } from './discovery/ssdp-mdns.js';
 import { encodeIrCommand, IR_PROFILES } from './ir/encoder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = path.resolve(__dirname, '../public');
-const BRANDS_PATH = path.resolve(__dirname, './data/tv-brands.json');
+const PUBLIC_DIR = existsSync(path.resolve(__dirname, '../public'))
+  ? path.resolve(__dirname, '../public')
+  : path.resolve(process.cwd(), 'public');
+const BRANDS_PATH = existsSync(path.resolve(__dirname, './data/tv-brands.json'))
+  ? path.resolve(__dirname, './data/tv-brands.json')
+  : path.resolve(process.cwd(), 'src/data/tv-brands.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -23,6 +28,12 @@ const MIME_TYPES = {
 };
 
 async function readJsonBody(req) {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body;
+  }
+  if (typeof req.body === 'string') {
+    return req.body.trim() ? JSON.parse(req.body) : {};
+  }
   const chunks = [];
   for await (const chunk of req) {
     chunks.push(chunk);
@@ -381,6 +392,16 @@ export async function createAppServer({ storePath } = {}) {
 
   const server = http.createServer(requestHandler);
   return { server, requestHandler, store, adapters };
+}
+
+let vercelAppPromise = null;
+
+export default async function handler(req, res) {
+  if (!vercelAppPromise) {
+    vercelAppPromise = createAppServer().then(({ requestHandler }) => requestHandler);
+  }
+  const requestHandler = await vercelAppPromise;
+  return requestHandler(req, res);
 }
 
 // Start server when run directly
